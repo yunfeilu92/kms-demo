@@ -60,6 +60,9 @@ public class Main {
 
         int successCount = 0;
         int totalCount = testConfigs.length;
+        long totalLatency = 0;
+        long maxLatency = 0;
+        long minLatency = Long.MAX_VALUE;
 
         for (TestConfig config : testConfigs) {
             System.out.println("\n" + "=".repeat(60));
@@ -88,8 +91,11 @@ public class Main {
 
                 // 签名
                 System.out.println("\n[2] 云端签名...");
-                String signature = signingService.signMessage(message, MessageType.DIGEST, config.signingAlgo);
+                CloudSigningService.SigningResult signingResult = signingService.signMessageWithLatency(message, MessageType.DIGEST, config.signingAlgo);
+                String signature = signingResult.getSignature();
+                long latency = signingResult.getLatencyMs();
                 System.out.println("✅ 签名完成 (长度: " + signature.length() + " 字符)");
+                System.out.println("⏱️ KMS 签名延迟: " + latency + " ms");
 
                 // 验签 - 需要根据不同的哈希算法调整验证参数
                 System.out.println("\n[3] 端侧验签...");
@@ -98,6 +104,11 @@ public class Main {
                 if (isValid) {
                     System.out.println("✅ 验证成功!");
                     successCount++;
+                    
+                    // 统计延迟信息
+                    totalLatency += latency;
+                    maxLatency = Math.max(maxLatency, latency);
+                    minLatency = Math.min(minLatency, latency);
                 } else {
                     System.out.println("❌ 验证失败!");
                 }
@@ -115,9 +126,20 @@ public class Main {
         System.out.println("总测试数: " + totalCount);
         System.out.println("成功: " + successCount);
         System.out.println("失败: " + (totalCount - successCount));
-            if (successCount == totalCount) {
-                System.out.println("\n🎉 所有测试通过！");
-            }
+        
+        // 显示延迟统计信息
+        if (successCount > 0) {
+            long avgLatency = totalLatency / successCount;
+            System.out.println("\n📊 KMS 签名延迟统计:");
+            System.out.println("平均延迟: " + avgLatency + " ms");
+            System.out.println("最小延迟: " + minLatency + " ms");
+            System.out.println("最大延迟: " + maxLatency + " ms");
+            System.out.println("总延迟: " + totalLatency + " ms");
+        }
+        
+        if (successCount == totalCount) {
+            System.out.println("\n🎉 所有测试通过！");
+        }
 
         } catch (Exception e) {
             logger.error("程序执行出错", e);

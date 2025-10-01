@@ -21,6 +21,31 @@ public class CloudSigningService {
     private final KmsClient kmsClient;
     private final String keyId;
     
+    // 签名结果类，包含签名和延迟信息
+    public static class SigningResult {
+        private final String signature;
+        private final long latencyMs;
+        
+        public SigningResult(String signature, long latencyMs) {
+            this.signature = signature;
+            this.latencyMs = latencyMs;
+        }
+        
+        public String getSignature() { return signature; }
+        public long getLatencyMs() { return latencyMs; }
+    }
+    
+    // KMS签名结果类（内部使用）
+    private static class KmsSigningResult {
+        private final byte[] signature;
+        private final long latencyMs;
+        
+        public KmsSigningResult(byte[] signature, long latencyMs) {
+            this.signature = signature;
+            this.latencyMs = latencyMs;
+        }
+    }
+    
     public CloudSigningService(Region region, String keyId) {
         this.kmsClient = KmsClient.builder()
                 .region(region)
@@ -48,20 +73,33 @@ public class CloudSigningService {
      * @return Base64编码的签名
      */
     public String signMessage(String message, MessageType messageType, SigningAlgorithmSpec algorithm) {
+        SigningResult result = signMessageWithLatency(message, messageType, algorithm);
+        return result.getSignature();
+    }
+    
+    /**
+     * 对消息进行签名并返回延迟信息
+     * 
+     * @param message 消息内容
+     * @param messageType 消息类型（RAW需要预哈希，DIGEST已经是哈希值）
+     * @param algorithm 签名算法
+     * @return 包含签名和延迟的结果对象
+     */
+    public SigningResult signMessageWithLatency(String message, MessageType messageType, SigningAlgorithmSpec algorithm) {
         try {
             // 只支持DIGEST模式：我们先手动哈希消息，然后传递哈希值给KMS
             String hashAlgo = getHashAlgorithmForSigningAlgorithm(algorithm);
             byte[] dataToSign = hashMessage(message.getBytes(StandardCharsets.UTF_8), hashAlgo);
             logger.info("DIGEST mode: message hashed with {}, hash length: {} bytes", hashAlgo, dataToSign.length);
             
-            // KMS签名
-            byte[] signature = signWithKms(dataToSign, algorithm, messageType);
+            // KMS签名（带延迟测量）
+            KmsSigningResult kmsResult = signWithKmsWithLatency(dataToSign, algorithm, messageType);
             
             // 返回Base64编码的签名
-            String encodedSignature = Base64.encodeBase64String(signature);
-            logger.info("Message signed successfully with {}, signature length: {} bytes", algorithm, signature.length);
+            String encodedSignature = Base64.encodeBase64String(kmsResult.signature);
+            logger.info("Message signed successfully with {}, KMS latency: {}ms", algorithm, kmsResult.latencyMs);
             
-            return encodedSignature;
+            return new SigningResult(encodedSignature, kmsResult.latencyMs);
             
         } catch (Exception e) {
             logger.error("Error signing message", e);
@@ -100,6 +138,17 @@ public class CloudSigningService {
      * KMS会自动处理PSS填充（当使用RSASSA_PSS算法时）
      */
     private byte[] signWithKms(byte[] data, SigningAlgorithmSpec algorithm, MessageType messageType) {
+        KmsSigningResult result = signWithKmsWithLatency(data, algorithm, messageType);
+        return result.signature;
+    }
+    
+    /**
+     * 使用KMS进行签名并测量延迟
+     * KMS会自动处理PSS填充（当使用RSASSA_PSS算法时）
+     */
+    private KmsSigningResult signWithKmsWithLatency(byte[] data, SigningAlgorithmSpec algorithm, MessageType messageType) {
+        long startTime = System.currentTimeMillis();
+        
         SignRequest signRequest = SignRequest.builder()
                 .keyId(keyId)
                 .message(SdkBytes.fromByteArray(data))
@@ -109,8 +158,13 @@ public class CloudSigningService {
         
         SignResponse signResponse = kmsClient.sign(signRequest);
         
-        logger.info("KMS signing completed with algorithm: {}, messageType: {}", algorithm, messageType);
-        return signResponse.signature().asByteArray();
+        long endTime = System.currentTimeMillis();
+        long kmsLatency = endTime - startTime;
+        
+        logger.info("KMS signing completed with algorithm: {}, messageType: {}, latency: {}ms", 
+                    algorithm, messageType, kmsLatency);
+        
+        return new KmsSigningResult(signResponse.signature().asByteArray(), kmsLatency);
     }
     
     
